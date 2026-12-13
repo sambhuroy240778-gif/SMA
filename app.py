@@ -145,8 +145,7 @@ if page == "Market Overview":
                 pct = (price / float(prev["Close"]) - 1) * 100 if float(prev["Close"]) else 0
                 bias, reason = direction_label(df)
                 st.metric("Last available price", f"{price:,.2f}", f"{pct:+.2f}%")
-                st.markdown(f"**Direction:** {bias}  
-{reason}")
+                st.markdown(f"**Direction:** {bias}  \n{reason}")
                 st.caption(f"Last bar: {df.index[-1]} • Data interval: {used}")
                 st.line_chart(df[["Close", "EMA20", "EMA50"]].dropna(), use_container_width=True)
     st.divider()
