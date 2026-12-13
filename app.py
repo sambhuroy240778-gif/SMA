@@ -168,19 +168,37 @@ elif page == "Chart & Indicators":
         st.session_state["chart_request"] = (symbol.strip(), period, interval)
     request = st.session_state.get("chart_request", ("^NSEI", "3mo", "1d"))
     symbol, period, interval = request
+    requested_period = period
+    # Yahoo Finance limits intraday history; keep intraday requests within a safe window.
+    if interval != "1d" and period in ("3mo", "6mo", "1y"):
+        period = "1mo"
+        st.info(f"Yahoo Finance intraday limit: changed history from {requested_period} to 1mo for the {interval} chart.")
+
     with st.spinner(f"Loading {symbol}..."):
         df, err = fetch_history(symbol, period, interval)
+        used_interval = interval
+        used_period = period
+        # If intraday data is unavailable, try daily candles so the chart can still load.
+        if df.empty and interval != "1d":
+            df, daily_err = fetch_history(symbol, "3mo", "1d")
+            if not df.empty:
+                used_interval = "1d (daily fallback)"
+                used_period = "3mo"
+            else:
+                err = f"Intraday request: {err} Daily fallback: {daily_err}"
         df = add_indicators(df)
     if df.empty:
         st.error(f"No chart data for {symbol}. {err}")
     else:
+        if used_interval != interval:
+            st.warning("Intraday data was unavailable, so the chart is showing daily candles instead.")
         bias, reason = direction_label(df)
         last = df.iloc[-1]
         a, b, c = st.columns(3)
         a.metric("Last close", f"{float(last['Close']):,.2f}")
         b.metric("RSI (14)", f"{last['RSI14']:.1f}" if pd.notna(last["RSI14"]) else "N/A")
         c.metric("Technical direction", bias)
-        st.caption(f"{reason} • Last data bar: {df.index[-1]}")
+        st.caption(f"{reason} • Last data bar: {df.index[-1]} • Data: {used_period} / {used_interval}")
         st.subheader("Price, EMA 20 and EMA 50")
         st.line_chart(df[["Close", "EMA20", "EMA50"]].dropna(), use_container_width=True)
         st.subheader("RSI (14)")
