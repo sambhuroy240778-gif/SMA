@@ -290,34 +290,74 @@ elif page == "Chart & Indicators":
 
 elif page == "TradingView NIFTY Chart":
     st.subheader("TradingView NIFTY 50 chart")
-    st.caption("Embedded TradingView chart for visual analysis. Exchange data may be delayed; this widget does not provide price data to SMA's signal engine.")
+    st.caption("Use the expand control on the chart to enter full-screen mode. Press Esc or use your browser's back control to exit.")
     components.html(
         """
-        <div class="tradingview-widget-container" style="height:680px;width:100%">
-          <div class="tradingview-widget-container__widget" style="height:calc(100% - 32px);width:100%"></div>
-          <div class="tradingview-widget-copyright">
-            <a href="https://www.tradingview.com/symbols/NSE-NIFTY/" rel="noopener nofollow" target="_blank">NIFTY chart</a>
-            <span> by TradingView</span>
-          </div>
-          <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
-          {
-            "allow_symbol_change": true,
-            "calendar": false,
-            "details": true,
-            "hide_side_toolbar": false,
-            "hide_top_toolbar": false,
-            "interval": "5",
-            "locale": "en",
-            "save_image": false,
-            "style": "1",
-            "symbol": "NSE:NIFTY",
-            "theme": "dark",
-            "timezone": "Asia/Kolkata",
-            "withdateranges": true,
-            "autosize": true
+        <style>
+          html, body { margin:0; padding:0; background:#131722; }
+          #tv-shell { position:relative; width:100%; height:680px; background:#131722; }
+          #tv-shell:fullscreen { width:100vw; height:100vh; }
+          #tv-shell:-webkit-full-screen { width:100vw; height:100vh; }
+          #tv-chart { width:100%; height:100%; }
+          #tv-expand {
+            position:absolute; z-index:10; top:10px; right:12px;
+            padding:8px 12px; border:1px solid #64748b; border-radius:6px;
+            background:#1e293b; color:#fff; font:14px Arial,sans-serif;
+            cursor:pointer;
           }
-          </script>
+          #tv-expand:hover { background:#334155; }
+          #tv-shell:fullscreen #tv-expand,
+          #tv-shell:-webkit-full-screen #tv-expand { top:14px; right:18px; }
+        </style>
+        <div id="tv-shell">
+          <button id="tv-expand" type="button" aria-label="Expand chart to full screen">⛶ Full screen</button>
+          <div id="tv-chart" class="tradingview-widget-container">
+            <div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div>
+            <div class="tradingview-widget-copyright">
+              <a href="https://www.tradingview.com/symbols/NSE-NIFTY/" rel="noopener nofollow" target="_blank">NIFTY chart</a>
+              <span> by TradingView</span>
+            </div>
+            <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+            {
+              "allow_symbol_change": true,
+              "calendar": false,
+              "details": true,
+              "hide_side_toolbar": false,
+              "hide_top_toolbar": false,
+              "interval": "5",
+              "locale": "en",
+              "save_image": false,
+              "style": "1",
+              "symbol": "NSE:NIFTY",
+              "theme": "dark",
+              "timezone": "Asia/Kolkata",
+              "withdateranges": true,
+              "autosize": true
+            }
+            </script>
+          </div>
         </div>
+        <script>
+          const shell = document.getElementById('tv-shell');
+          const expand = document.getElementById('tv-expand');
+          expand.addEventListener('click', async () => {
+            try {
+              if (!document.fullscreenElement) {
+                if (shell.requestFullscreen) await shell.requestFullscreen();
+                else if (shell.webkitRequestFullscreen) shell.webkitRequestFullscreen();
+              } else if (document.exitFullscreen) {
+                await document.exitFullscreen();
+              }
+            } catch (error) {
+              expand.textContent = 'Full screen unavailable';
+            }
+          });
+          const updateLabel = () => {
+            expand.textContent = document.fullscreenElement ? '⤢ Exit full screen' : '⛶ Full screen';
+          };
+          document.addEventListener('fullscreenchange', updateLabel);
+          document.addEventListener('webkitfullscreenchange', updateLabel);
+        </script>
         """,
         height=700,
         scrolling=False
