@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -119,7 +120,7 @@ def market_snapshot(name, symbol):
 
 with st.sidebar:
     st.header("Workspace")
-    page = st.radio("Choose module", ["Market Overview", "Chart & Indicators", "Intraday Watchlist", "Project Roadmap"])
+    page = st.radio("Choose module", ["Market Overview", "Chart & Indicators", "TradingView NIFTY Chart", "Intraday Watchlist", "Project Roadmap"])
     st.divider()
     st.caption("Version 1.1 • Free-data prototype")
     st.caption("Source: Yahoo Finance public endpoints")
@@ -208,6 +209,42 @@ elif page == "Chart & Indicators":
         st.subheader("Volume")
         st.bar_chart(df[["Volume"]].tail(100), use_container_width=True)
         st.dataframe(df.tail(10), use_container_width=True)
+
+elif page == "TradingView NIFTY Chart":
+    st.subheader("TradingView NIFTY 50 chart")
+    st.caption("Embedded TradingView chart for visual analysis. Exchange data may be delayed; this widget does not provide price data to SMA's signal engine.")
+    components.html(
+        """
+        <div class="tradingview-widget-container" style="height:680px;width:100%">
+          <div class="tradingview-widget-container__widget" style="height:calc(100% - 32px);width:100%"></div>
+          <div class="tradingview-widget-copyright">
+            <a href="https://www.tradingview.com/symbols/NSE-NIFTY/" rel="noopener nofollow" target="_blank">NIFTY chart</a>
+            <span> by TradingView</span>
+          </div>
+          <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+          {
+            "allow_symbol_change": true,
+            "calendar": false,
+            "details": true,
+            "hide_side_toolbar": false,
+            "hide_top_toolbar": false,
+            "interval": "5",
+            "locale": "en",
+            "save_image": false,
+            "style": "1",
+            "symbol": "NSE:NIFTY",
+            "theme": "dark",
+            "timezone": "Asia/Kolkata",
+            "withdateranges": true,
+            "autosize": true
+          }
+          </script>
+        </div>
+        """,
+        height=700,
+        scrolling=False
+    )
+    st.info("TradingView's free embedded widgets can show delayed exchange data. A TradingView paid plan or personal real-time data add-on does not make the embedded widget real-time. Use the chart for visual reference, not as an automated signal/data feed.")
 
 elif page == "Intraday Watchlist":
     st.subheader("Intraday stock research scanner")
