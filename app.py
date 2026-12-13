@@ -398,6 +398,7 @@ elif page == "Chart & Indicators":
 
 elif page == "TradingView NIFTY Chart":
     st.subheader("TradingView NIFTY 50 chart")
+    st.caption("Default symbol: NSE:NIFTY — NIFTY 50 Index. The chart opens on NIFTY 50; you can change symbols from TradingView controls if needed.")
     st.caption("Use the expand control on the chart to enter full-screen mode. Press Esc or use your browser's back control to exit.")
     components.html(
         """
