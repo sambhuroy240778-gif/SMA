@@ -8,6 +8,45 @@ from zoneinfo import ZoneInfo
 
 st.set_page_config(page_title="Sam's Market Analysis", page_icon="📈", layout="wide")
 
+# Private-use access control: configure SMA_ACCESS_PASSWORD in Streamlit Secrets.
+_sma_password = st.secrets.get("SMA_ACCESS_PASSWORD", "")
+if not _sma_password:
+    st.error("Private access is not configured yet. Add SMA_ACCESS_PASSWORD in Streamlit App Settings → Secrets before using SMA.")
+    st.stop()
+if not st.session_state.get("sma_authenticated", False):
+    st.title("🔒 Private SMA access")
+    _entered = st.text_input("Enter your private dashboard password", type="password")
+    if st.button("Unlock SMA", type="primary"):
+        if _entered == _sma_password:
+            st.session_state["sma_authenticated"] = True
+            st.rerun()
+        else:
+            st.error("Incorrect password.")
+    st.stop()
+
+UPSTOX_ACCESS_TOKEN = st.secrets.get("UPSTOX_ACCESS_TOKEN", "")
+UPSTOX_INDEX_KEYS = {
+    "NIFTY 50": "NSE_INDEX|Nifty 50",
+    "NIFTY BANK": "NSE_INDEX|Nifty Bank",
+}
+
+@st.cache_data(ttl=5, show_spinner=False)
+def upstox_ltp_snapshot(instrument_keys, token):
+    """Fetch a private Upstox V3 LTP snapshot for instrument keys."""
+    import requests
+    response = requests.get(
+        "https://api.upstox.com/v3/market-quote/ltp",
+        params={"instrument_key": ",".join(instrument_keys)},
+        headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+        timeout=15,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"Upstox API returned HTTP {response.status_code}: {response.text[:250]}")
+    payload = response.json()
+    if payload.get("status") != "success":
+        raise RuntimeError("Upstox did not return a successful market-data response.")
+    return payload.get("data", {})
+
 st.markdown("""
 <style>
 .main {background-color:#f7fafc}
@@ -24,9 +63,9 @@ div[data-testid="stMetric"] {background:white;border:1px solid #e2e8f0;padding:1
 """, unsafe_allow_html=True)
 
 st.warning(
-    "DATA NOTICE: This prototype uses Yahoo Finance public data. Quotes may be delayed, "
-    "rate-limited, incomplete or unavailable. This is not an authorised real-time NSE feed "
-    "and must not be used as the sole basis for real-money trades."
+    "DATA NOTICE: Upstox quotes are available only when a valid private-use token is configured. "
+    "Yahoo Finance remains the historical/chart fallback and may be delayed or incomplete. "
+    "Technical labels are research indicators, not guaranteed forecasts or trading advice."
 )
 
 MARKETS = {
@@ -120,10 +159,13 @@ def market_snapshot(name, symbol):
 
 with st.sidebar:
     st.header("Workspace")
-    page = st.radio("Choose module", ["Market Overview", "Chart & Indicators", "TradingView NIFTY Chart", "Intraday Watchlist", "Project Roadmap"])
+    page = st.radio("Choose module", ["Market Overview", "Upstox Live Data", "Chart & Indicators", "TradingView NIFTY Chart", "Intraday Watchlist", "Project Roadmap"])
     st.divider()
-    st.caption("Version 1.1 • Free-data prototype")
-    st.caption("Source: Yahoo Finance public endpoints")
+    st.caption("Version 1.2 • Private Upstox integration")
+    st.caption("Sources: Upstox private API + Yahoo Finance fallback")
+    if st.button("Lock private dashboard", use_container_width=True):
+        st.session_state["sma_authenticated"] = False
+        st.rerun()
     if st.button("🔄 Refresh data", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
@@ -155,6 +197,42 @@ if page == "Market Overview":
         rows = [market_snapshot(n, s) for n, s in MARKETS.items() if n not in ("NIFTY 50", "NIFTY BANK")]
     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
     st.info("Direction is a simple rule-based technical bias, not an AI prediction or guaranteed forecast. Public-feed timestamps are shown so you can judge data freshness.")
+
+elif page == "Upstox Live Data":
+    st.subheader("Upstox live market data")
+    st.caption("Private-use Upstox V3 LTP snapshots. These are live quote snapshots when the exchange is trading; this page does not yet stream continuous WebSocket ticks or build candles from the feed.")
+    if not UPSTOX_ACCESS_TOKEN:
+        st.warning("Upstox token is not configured. Add UPSTOX_ACCESS_TOKEN to Streamlit Secrets. Never paste it into chat or commit it to GitHub.")
+    else:
+        keys = list(UPSTOX_INDEX_KEYS.values())
+        try:
+            data = upstox_ltp_snapshot(keys, UPSTOX_ACCESS_TOKEN)
+            rows = []
+            for label, key in UPSTOX_INDEX_KEYS.items():
+                quote = data.get(key) or data.get(key.replace("|", ":"))
+                if quote:
+                    ltp = float(quote.get("last_price", 0) or 0)
+                    prev = float(quote.get("cp", 0) or 0)
+                    change = ltp - prev if prev else 0
+                    pct = (change / prev * 100) if prev else 0
+                    rows.append({"Index": label, "Live LTP": ltp, "Previous close": prev, "Change": change, "Change %": pct, "Volume": quote.get("volume"), "Last trade qty": quote.get("ltq")})
+                else:
+                    rows.append({"Index": label, "Status": "No quote returned; verify instrument key / market status"})
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            st.caption(f"Snapshot fetched at {datetime.now(ZoneInfo('Asia/Kolkata')).strftime('%d %b %Y, %H:%M:%S IST')}")
+        except Exception as exc:
+            st.error(f"Upstox data request failed: {type(exc).__name__}: {str(exc)[:300]}")
+            st.info("Check that the Analytics Token is valid and the Upstox instrument keys are current.")
+    st.divider()
+    st.markdown("**Fetch a quote for another instrument**")
+    custom_key = st.text_input("Upstox instrument key", value="NSE_EQ|INE002A01018", help="Use the exact instrument_key from Upstox instrument master.")
+    if st.button("Get Upstox quote", disabled=not bool(UPSTOX_ACCESS_TOKEN)):
+        try:
+            result = upstox_ltp_snapshot([custom_key.strip()], UPSTOX_ACCESS_TOKEN)
+            st.json(result)
+        except Exception as exc:
+            st.error(f"Quote request failed: {type(exc).__name__}: {str(exc)[:300]}")
+    st.info("Upstox API data is restricted to your own private analysis. Do not share this dashboard or its market data with other users.")
 
 elif page == "Chart & Indicators":
     st.subheader("Price chart and technical indicators")
