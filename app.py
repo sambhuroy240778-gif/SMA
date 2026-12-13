@@ -140,6 +140,57 @@ def direction_label(df):
         return "BEARISH BIAS", f"{len(checks)-sum(checks)}/{len(checks)} checks negative"
     return "NEUTRAL / WAIT", "Signals are mixed"
 
+def simulate_nifty_signal(df, strike_step=50):
+    """Transparent rule-based intraday scenario score; not a trained AI model."""
+    if df.empty or len(df) < 55:
+        return None, "At least 55 intraday candles are needed for a stable indicator snapshot."
+    d = add_indicators(df).dropna(subset=["EMA20", "EMA50", "RSI14", "MACD", "MACD_Signal"])
+    if len(d) < 10:
+        return None, "Indicators are not ready yet."
+    last = d.iloc[-1]
+    prev = d.iloc[-2]
+    score = 0
+    checks = []
+    checks.append(("EMA trend", bool(last["EMA20"] > last["EMA50"]), 2))
+    checks.append(("MACD momentum", bool(last["MACD"] > last["MACD_Signal"]), 1))
+    checks.append(("RSI above 50", bool(last["RSI14"] > 50), 1))
+    checks.append(("Price above VWAP", bool(pd.notna(last["VWAP"]) and last["Close"] > last["VWAP"]), 1))
+    checks.append(("Latest candle rising", bool(last["Close"] > prev["Close"]), 1))
+    for _, positive, weight in checks:
+        score += weight if positive else -weight
+    max_score = sum(weight for _, _, weight in checks)
+    strength = round(abs(score) / max_score * 100)
+    if score >= 3:
+        direction, action = "BULLISH", "BUY CALL (CE)"
+    elif score <= -3:
+        direction, action = "BEARISH", "BUY PUT (PE)"
+    else:
+        direction, action = "SIDEWAYS / MIXED", "NO TRADE"
+    spot = float(last["Close"])
+    atm = int(round(spot / strike_step) * strike_step)
+    if direction == "BULLISH":
+        strikes = {"Preferred candidate": f"NIFTY {atm} CE (ATM)", "Alternative": f"NIFTY {atm - strike_step} CE (1-step ITM)"}
+    elif direction == "BEARISH":
+        strikes = {"Preferred candidate": f"NIFTY {atm} PE (ATM)", "Alternative": f"NIFTY {atm + strike_step} PE (1-step ITM)"}
+    else:
+        strikes = {"Preferred candidate": "No strike suggested", "Alternative": "Wait for a directional setup"}
+    recent = d.tail(14)
+    true_range = pd.concat([
+        recent["High"] - recent["Low"],
+        (recent["High"] - recent["Close"].shift()).abs(),
+        (recent["Low"] - recent["Close"].shift()).abs()
+    ], axis=1).max(axis=1)
+    atr = float(true_range.mean()) if not true_range.empty else 0.0
+    return {
+        "direction": direction, "action": action, "strength": strength,
+        "spot": spot, "atm": atm, "strikes": strikes,
+        "atr": atr, "checks": checks, "last_bar": str(d.index[-1]),
+        "entry_low": spot - 0.15 * atr, "entry_high": spot + 0.15 * atr,
+        "invalid_below": spot - atr, "invalid_above": spot + atr,
+        "target_up": spot + 1.5 * atr, "target_down": spot - 1.5 * atr,
+    }, ""
+
+
 def market_snapshot(name, symbol):
     df, err, used = get_history_with_fallback(symbol)
     if df.empty:
@@ -159,7 +210,7 @@ def market_snapshot(name, symbol):
 
 with st.sidebar:
     st.header("Workspace")
-    page = st.radio("Choose module", ["Market Overview", "Upstox Live Data", "Chart & Indicators", "TradingView NIFTY Chart", "Intraday Watchlist", "Project Roadmap"])
+    page = st.radio("Choose module", ["Market Overview", "Upstox Live Data", "NIFTY Signal Lab", "Chart & Indicators", "TradingView NIFTY Chart", "Intraday Watchlist", "Project Roadmap"])
     st.divider()
     st.caption("Version 1.2 • Private Upstox integration")
     st.caption("Sources: Upstox private API + Yahoo Finance fallback")
@@ -233,6 +284,63 @@ elif page == "Upstox Live Data":
         except Exception as exc:
             st.error(f"Quote request failed: {type(exc).__name__}: {str(exc)[:300]}")
     st.info("Upstox API data is restricted to your own private analysis. Do not share this dashboard or its market data with other users.")
+
+
+elif page == "NIFTY Signal Lab":
+    st.subheader("NIFTY simulated market direction")
+    st.caption("Rule-based scenario engine using intraday candles and technical indicators. This is not a trained AI model or a guaranteed forecast.")
+    c1, c2 = st.columns(2)
+    with c1:
+        signal_interval = st.selectbox("Signal timeframe", ["5m", "15m", "30m"], index=1)
+    with c2:
+        strike_step = st.selectbox("NIFTY strike interval", [50], index=0)
+    if st.button("Run NIFTY simulation", type="primary"):
+        st.session_state["run_nifty_simulation"] = True
+    if st.session_state.get("run_nifty_simulation", False):
+        with st.spinner("Loading NIFTY candles and calculating scenario..."):
+            sim_df, sim_err = fetch_history("^NSEI", "5d", signal_interval)
+            if sim_df.empty:
+                sim_df, sim_err = fetch_history("^NSEI", "1mo", "15m")
+                signal_interval_used = "15m fallback"
+            else:
+                signal_interval_used = signal_interval
+            result, analysis_error = simulate_nifty_signal(sim_df, strike_step)
+        if result is None:
+            st.error(analysis_error or sim_err)
+        else:
+            direction_color = "normal" if result["direction"] == "SIDEWAYS / MIXED" else ("off" if result["direction"] == "BEARISH" else "normal")
+            st.metric("Simulated direction", result["direction"])
+            st.metric("Signal strength (rule agreement)", f'{result["strength"]}%')
+            if result["action"] == "BUY CALL (CE)":
+                st.success("BUY CALL (CE) setup — confirmation required")
+            elif result["action"] == "BUY PUT (PE)":
+                st.error("BUY PUT (PE) setup — confirmation required")
+            else:
+                st.warning("NO TRADE — signals are mixed")
+            a, b, c = st.columns(3)
+            a.metric("NIFTY reference", f'{result["spot"]:,.2f}')
+            b.metric("ATM strike estimate", f'{result["atm"]:,}')
+            c.metric("Timeframe", signal_interval_used)
+            st.markdown("**Provisional strike candidates**")
+            st.write(result["strikes"]["Preferred candidate"])
+            st.write(result["strikes"]["Alternative"])
+            st.caption("Strike numbers are calculated from the underlying spot and 50-point strike spacing. They are not checked against the live option chain, expiry availability, premium, bid/ask spread, OI or liquidity.")
+            st.markdown("**Underlying reference levels (not option premium levels)**")
+            levels = pd.DataFrame([
+                {"Level": "Reference zone", "NIFTY level": f'{result["entry_low"]:,.2f} – {result["entry_high"]:,.2f}'},
+                {"Level": "Bullish scenario target", "NIFTY level": f'{result["target_up"]:,.2f}'},
+                {"Level": "Bearish scenario target", "NIFTY level": f'{result["target_down"]:,.2f}'},
+                {"Level": "Bullish invalidation", "NIFTY level": f'Below {result["invalid_below"]:,.2f}'},
+                {"Level": "Bearish invalidation", "NIFTY level": f'Above {result["invalid_above"]:,.2f}'},
+            ])
+            st.dataframe(levels, use_container_width=True, hide_index=True)
+            st.markdown("**Signal components**")
+            component_rows = [{"Indicator": name, "Bullish check": "Yes" if positive else "No", "Weight": weight} for name, positive, weight in result["checks"]]
+            st.dataframe(pd.DataFrame(component_rows), use_container_width=True, hide_index=True)
+            st.caption(f'Last candle used: {result["last_bar"]}. Data source: Yahoo Finance; may be delayed or incomplete.')
+    else:
+        st.info("Tap Run NIFTY simulation to calculate the latest available scenario.")
+    st.warning("Research / paper-trading only. This module does not verify option-chain conditions, calculate option premiums or place orders. Avoid acting on a signal without checking live prices, liquidity, expiry and risk. I'm not a financial advisor.")
 
 elif page == "Chart & Indicators":
     st.subheader("Price chart and technical indicators")
