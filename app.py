@@ -201,8 +201,13 @@ def analyse_option_oi(chain, spot):
         bias = "NEUTRAL"
         explanation = "Near-ATM OI signals are mixed; no directional OI confirmation."
     pcr = (put_oi_total / call_oi_total) if call_oi_total else None
+    call_oi_by_strike = near["call_options"].map(lambda x: float((x or {}).get("market_data", {}).get("oi") or 0))
+    put_oi_by_strike = near["put_options"].map(lambda x: float((x or {}).get("market_data", {}).get("oi") or 0))
+    call_wall = int(near.loc[call_oi_by_strike.idxmax(), "strike_price"])
+    put_wall = int(near.loc[put_oi_by_strike.idxmax(), "strike_price"])
     return {
         "direction": bias, "explanation": explanation,
+        "call_wall": call_wall, "put_wall": put_wall,
         "call_change": call_change_total, "put_change": put_change_total,
         "net_put_minus_call": net, "pcr": pcr,
         "table": pd.DataFrame(records),
@@ -304,7 +309,7 @@ with st.sidebar:
     st.header("Workspace")
     page = st.radio("Choose module", ["Market Overview", "Upstox Live Data", "NIFTY Signal Lab", "Chart & Indicators", "TradingView NIFTY Chart", "Intraday Watchlist", "Project Roadmap"])
     st.divider()
-    st.caption("Version 1.2 • Private Upstox integration")
+    st.caption("Version 1.3 • Options OI confirmation")
     st.caption("Sources: Upstox private API + Yahoo Finance fallback")
     if st.button("Lock private dashboard", use_container_width=True):
         st.session_state["sma_authenticated"] = False
@@ -446,6 +451,9 @@ elif page == "NIFTY Signal Lab":
                 oi_b.metric("Call OI change", f'{oi_summary["call_change"]:+,.0f}')
                 oi_c.metric("Put OI change", f'{oi_summary["put_change"]:+,.0f}')
                 oi_d.metric("Near-ATM PCR", f'{oi_summary["pcr"]:.2f}' if oi_summary["pcr"] is not None else "N/A")
+                oi_e, oi_f = st.columns(2)
+                oi_e.metric("Highest CE OI strike", f'{oi_summary["call_wall"]:,}')
+                oi_f.metric("Highest PE OI strike", f'{oi_summary["put_wall"]:,}')
                 st.caption(f'Expiry: {oi_summary["expiry"]} • {oi_summary["explanation"]} • OI is current vs previous-session OI, not tick-by-tick intraday change.')
                 st.dataframe(oi_summary["table"], use_container_width=True, hide_index=True)
             elif not UPSTOX_ACCESS_TOKEN:
