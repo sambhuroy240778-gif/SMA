@@ -120,6 +120,96 @@ def get_history_with_fallback(symbol, period="5d", interval="15m"):
         used = "3mo / 1d (fallback)"
     return add_indicators(df), err, used
 
+
+@st.cache_data(ttl=20, show_spinner=False)
+def upstox_option_chain(token, expiry_keyword="current_week"):
+    """Fetch NIFTY option-chain OI and previous-OI data from Upstox."""
+    import requests
+    response = requests.get(
+        "https://api.upstox.com/v2/option/chain",
+        params={"instrument_key": "NSE_INDEX|Nifty 50", "expiry_date": expiry_keyword},
+        headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+        timeout=20,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"Upstox option-chain API HTTP {response.status_code}: {response.text[:250]}")
+    payload = response.json()
+    if payload.get("status") != "success":
+        raise RuntimeError("Upstox option-chain request did not return success.")
+    rows = payload.get("data") or []
+    if not rows:
+        raise RuntimeError("Upstox returned an empty NIFTY option chain for this expiry.")
+    return rows
+
+
+def analyse_option_oi(chain, spot):
+    """Summarise near-ATM OI buildup/unwinding; direction is a weighted market bias."""
+    df = pd.DataFrame(chain)
+    if df.empty:
+        raise ValueError("Option chain is empty.")
+    df["distance"] = (pd.to_numeric(df["strike_price"], errors="coerce") - float(spot)).abs()
+    near = df.nsmallest(11, "distance").copy()
+    records = []
+    call_change_total = put_change_total = 0.0
+    call_oi_total = put_oi_total = 0.0
+    bullish_points = bearish_points = 0.0
+    for _, row in near.iterrows():
+        strike = float(row["strike_price"])
+        entry = {"Strike": int(strike)}
+        for side, label in (("call_options", "CE"), ("put_options", "PE")):
+            option = row.get(side) or {}
+            md = option.get("market_data") or {}
+            ltp = float(md.get("ltp") or 0)
+            close = float(md.get("close_price") or 0)
+            oi = float(md.get("oi") or 0)
+            prev_oi = float(md.get("prev_oi") or 0)
+            change = oi - prev_oi
+            pct = (change / prev_oi * 100) if prev_oi else 0.0
+            entry[f"{label} OI"] = int(oi)
+            entry[f"{label} OI change"] = int(change)
+            entry[f"{label} change %"] = round(pct, 2)
+            if label == "CE":
+                call_change_total += change
+                call_oi_total += oi
+            else:
+                put_change_total += change
+                put_oi_total += oi
+            if close > 0 and abs(change) > 0:
+                premium_up = ltp >= close
+                oi_up = change > 0
+                if label == "CE":
+                    # Call long buildup can be bullish; call short buildup bearish.
+                    bullish_points += 1 if (premium_up and oi_up) else 0
+                    bearish_points += 1 if ((not premium_up) and oi_up) else 0
+                    bullish_points += 0.5 if ((not premium_up) and (not oi_up)) else 0
+                    bearish_points += 0.5 if (premium_up and (not oi_up)) else 0
+                else:
+                    # Put short buildup is typically bullish; put long buildup bearish.
+                    bullish_points += 1 if ((not premium_up) and oi_up) else 0
+                    bearish_points += 1 if (premium_up and oi_up) else 0
+                    bullish_points += 0.5 if (premium_up and (not oi_up)) else 0
+                    bearish_points += 0.5 if ((not premium_up) and (not oi_up)) else 0
+        records.append(entry)
+    net = put_change_total - call_change_total
+    if bullish_points > bearish_points * 1.15:
+        bias = "BULLISH"
+        explanation = "Near-ATM put/call premium and OI combinations lean bullish."
+    elif bearish_points > bullish_points * 1.15:
+        bias = "BEARISH"
+        explanation = "Near-ATM put/call premium and OI combinations lean bearish."
+    else:
+        bias = "NEUTRAL"
+        explanation = "Near-ATM OI signals are mixed; no directional OI confirmation."
+    pcr = (put_oi_total / call_oi_total) if call_oi_total else None
+    return {
+        "direction": bias, "explanation": explanation,
+        "call_change": call_change_total, "put_change": put_change_total,
+        "net_put_minus_call": net, "pcr": pcr,
+        "table": pd.DataFrame(records),
+        "expiry": str(chain[0].get("expiry", "current_week")),
+        "spot": float(spot),
+    }
+
 def direction_label(df):
     if df.empty or len(df) < 3:
         return "NO DATA", "Not enough price observations"
@@ -140,7 +230,7 @@ def direction_label(df):
         return "BEARISH BIAS", f"{len(checks)-sum(checks)}/{len(checks)} checks negative"
     return "NEUTRAL / WAIT", "Signals are mixed"
 
-def simulate_nifty_signal(df, strike_step=50):
+def simulate_nifty_signal(df, strike_step=50, oi_summary=None):
     """Transparent rule-based intraday scenario score; not a trained AI model."""
     if df.empty or len(df) < 55:
         return None, "At least 55 intraday candles are needed for a stable indicator snapshot."
@@ -156,6 +246,8 @@ def simulate_nifty_signal(df, strike_step=50):
     checks.append(("RSI above 50", bool(last["RSI14"] > 50), 1))
     checks.append(("Price above VWAP", bool(pd.notna(last["VWAP"]) and last["Close"] > last["VWAP"]), 1))
     checks.append(("Latest candle rising", bool(last["Close"] > prev["Close"]), 1))
+    if oi_summary and oi_summary.get("direction") in ("BULLISH", "BEARISH"):
+        checks.append(("Options OI change", oi_summary["direction"] == "BULLISH", 2))
     for _, positive, weight in checks:
         score += weight if positive else -weight
     max_score = sum(weight for _, _, weight in checks)
@@ -304,7 +396,16 @@ elif page == "NIFTY Signal Lab":
                 signal_interval_used = "15m fallback"
             else:
                 signal_interval_used = signal_interval
-            result, analysis_error = simulate_nifty_signal(sim_df, strike_step)
+            oi_summary = None
+            oi_error = ""
+            if UPSTOX_ACCESS_TOKEN:
+                try:
+                    raw_chain = upstox_option_chain(UPSTOX_ACCESS_TOKEN, "current_week")
+                    oi_spot = float(raw_chain[0].get("underlying_spot_price") or sim_df["Close"].iloc[-1])
+                    oi_summary = analyse_option_oi(raw_chain, oi_spot)
+                except Exception as exc:
+                    oi_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+            result, analysis_error = simulate_nifty_signal(sim_df, strike_step, oi_summary)
         if result is None:
             st.error(analysis_error or sim_err)
         else:
@@ -337,7 +438,20 @@ elif page == "NIFTY Signal Lab":
             st.markdown("**Signal components**")
             component_rows = [{"Indicator": name, "Bullish check": "Yes" if positive else "No", "Weight": weight} for name, positive, weight in result["checks"]]
             st.dataframe(pd.DataFrame(component_rows), use_container_width=True, hide_index=True)
-            st.caption(f'Last candle used: {result["last_bar"]}. Data source: Yahoo Finance; may be delayed or incomplete.')
+            st.caption(f'Last candle used: {result["last_bar"]}. Price candles: Yahoo Finance; may be delayed or incomplete.')
+            st.markdown("### Options OI confirmation (Upstox)")
+            if oi_summary:
+                oi_a, oi_b, oi_c, oi_d = st.columns(4)
+                oi_a.metric("OI bias", oi_summary["direction"])
+                oi_b.metric("Call OI change", f'{oi_summary["call_change"]:+,.0f}')
+                oi_c.metric("Put OI change", f'{oi_summary["put_change"]:+,.0f}')
+                oi_d.metric("Near-ATM PCR", f'{oi_summary["pcr"]:.2f}' if oi_summary["pcr"] is not None else "N/A")
+                st.caption(f'Expiry: {oi_summary["expiry"]} • {oi_summary["explanation"]} • OI is current vs previous-session OI, not tick-by-tick intraday change.')
+                st.dataframe(oi_summary["table"], use_container_width=True, hide_index=True)
+            elif not UPSTOX_ACCESS_TOKEN:
+                st.info("Configure UPSTOX_ACCESS_TOKEN in Streamlit Secrets to enable live option-chain OI confirmation. The direction score currently excludes OI.")
+            else:
+                st.warning(f"OI data unavailable; technical signal is shown without OI confirmation. {oi_error}")
     else:
         st.info("Tap Run NIFTY simulation to calculate the latest available scenario.")
     st.warning("Research / paper-trading only. This module does not verify option-chain conditions, calculate option premiums or place orders. Avoid acting on a signal without checking live prices, liquidity, expiry and risk. I'm not a financial advisor.")
