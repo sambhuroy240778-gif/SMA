@@ -178,17 +178,17 @@ def analyse_option_oi(chain, spot):
                 premium_up = ltp >= close
                 oi_up = change > 0
                 if label == "CE":
-                    # Call long buildup can be bullish; call short buildup bearish.
+                    # Calls: premium up + OI up is long buildup; premium down + OI up is short buildup.
                     bullish_points += 1 if (premium_up and oi_up) else 0
                     bearish_points += 1 if ((not premium_up) and oi_up) else 0
-                    bullish_points += 0.5 if ((not premium_up) and (not oi_up)) else 0
-                    bearish_points += 0.5 if (premium_up and (not oi_up)) else 0
-                else:
-                    # Put short buildup is typically bullish; put long buildup bearish.
-                    bullish_points += 1 if ((not premium_up) and oi_up) else 0
-                    bearish_points += 1 if (premium_up and oi_up) else 0
                     bullish_points += 0.5 if (premium_up and (not oi_up)) else 0
                     bearish_points += 0.5 if ((not premium_up) and (not oi_up)) else 0
+                else:
+                    # Puts: premium down + OI up is short buildup (bullish); premium up + OI up is long buildup.
+                    bullish_points += 1 if ((not premium_up) and oi_up) else 0
+                    bearish_points += 1 if (premium_up and oi_up) else 0
+                    bullish_points += 0.5 if ((not premium_up) and (not oi_up)) else 0
+                    bearish_points += 0.5 if (premium_up and (not oi_up)) else 0
         records.append(entry)
     net = put_change_total - call_change_total
     if bullish_points > bearish_points * 1.15:
